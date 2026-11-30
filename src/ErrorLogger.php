@@ -408,6 +408,17 @@ final class ErrorLogger extends Logger
 	 */
 	public function defaultMailer($message, string $email, ?string $exceptionFile = null, ?string $exceptionMdFile = null): void
 	{
+		$parts = $this->buildDefaultMail($message, $exceptionFile, $exceptionMdFile);
+
+		mail($email, $parts['subject'], $parts['body'], $parts['headers']);
+	}
+
+	/**
+	 * @internal
+	 * @return array{subject: string, body: string, headers: string}
+	 */
+	public function buildDefaultMail($message, ?string $exceptionFile = null, ?string $exceptionMdFile = null): array
+	{
 		$host = preg_replace('#[^\w.-]+#', '', $_SERVER['HTTP_HOST'] ?? php_uname('n'));
 
 		$separator = md5(time());
@@ -415,9 +426,11 @@ final class ErrorLogger extends Logger
 
 		$bodyParts = [
 			// Text email
+			// quoted-printable wraps long lines - sendmail (dma) refuses a message with a line over 998 characters
+			// (RFC 5322) with exit code 65, and an exception message often carries the whole URL of an API call
 			"Content-Type: text/plain; charset=\"UTF-8\"" . $eol .
-			"Content-Transfer-Encoding: 8bit" . $eol . $eol .
-			$this->formatMessage($message) . "\n\nsource: " . $this->scrubUrl(Helpers::getSource()),
+			"Content-Transfer-Encoding: quoted-printable" . $eol . $eol .
+			quoted_printable_encode($this->formatMessage($message) . "\n\nsource: " . $this->scrubUrl(Helpers::getSource())),
 		];
 
 		if ($exceptionFile && $this->includeExceptionFile) {
@@ -442,7 +455,7 @@ final class ErrorLogger extends Logger
 			. implode($eol . "--" . $separator . $eol, $bodyParts)
 			. $eol . "--" . $separator . "--";
 
-		$parts = str_replace(
+		return str_replace(
 			["\r\n", "\n"],
 			["\n", PHP_EOL],
 			[
@@ -457,8 +470,6 @@ final class ErrorLogger extends Logger
 				'body' => $body
 			]
 		);
-
-		mail($email, $parts['subject'], $parts['body'], $parts['headers']);
 	}
 
 	private function sanitizeString($string): string
