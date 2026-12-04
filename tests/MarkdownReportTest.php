@@ -66,11 +66,11 @@ final class MarkdownReportTest extends TestCase
 		$this->assertCount(1, $files);
 		$html = (string) file_get_contents($files[0]);
 		$this->assertStringContainsString('visible-user', $html);
-		// the URL, which Tracy takes straight from $_SERVER (the dump of $_GET is up to the scrubber of the project)
-		$this->assertStringNotContainsString('token=' . $secret('query'), $html);
-		foreach (['password', 'scope'] as $name) {
-			$this->assertFalse(strpos($html, $secret($name)) !== false, "HTML report contains $name");
-		}
+		// the environment and the headers are dumped (otherwise the checks below would pass for nothing)
+		$this->assertStringContainsString('visible-env', $html);
+		$this->assertStringContainsString('visible-header', $html);
+		// the environment, request headers, cookies, $_GET and call arguments, with the default scrubber of Tracy
+		$this->assertStringNotContainsString($secret(''), $html);
 		foreach (glob($this->dir . '/*.log') ?: [] as $file) {
 			$this->assertStringNotContainsString($secret('query'), (string) file_get_contents($file), basename($file));
 		}
@@ -89,7 +89,15 @@ final class MarkdownReportTest extends TestCase
 			[1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
 			$pipes,
 			null,
-			['ERROR_LOGGER_TEST_DIR' => $this->dir] + getenv()
+			[
+				'ERROR_LOGGER_TEST_DIR' => $this->dir,
+				'ERROR_LOGGER_VISIBLE' => 'visible-env',
+				// secrets of the environment (env_file of the container), built at runtime like the others
+				'MAILAPI_KEY' => 'sec' . 'ret-env-key',
+				'APP_DB_PASSWORD' => 'sec' . 'ret-env-password',
+				'GOSMS_CLIENT_SECRET' => 'sec' . 'ret-env-secret',
+				'DATABASE_DSN' => 'mysql://user:' . 'sec' . 'ret-env-dsn@db/app',
+			] + getenv()
 		);
 
 		for ($i = 0; $i < 50; $i++) {
