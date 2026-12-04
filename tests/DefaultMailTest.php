@@ -24,4 +24,23 @@ final class DefaultMailTest extends TestCase
 		$this->assertStringContainsString('Content-Transfer-Encoding: quoted-printable', $mail['body']);
 		$this->assertStringContainsString($url, quoted_printable_decode($mail['body']));
 	}
+
+	/**
+	 * An e-mail stuck in a mail queue arrives long after the error, the text says when the error happened.
+	 */
+	public function testTextContainsTimeOfError(): void
+	{
+		$logger = new ErrorLogger(sys_get_temp_dir());
+
+		$before = time();
+		$mail = $logger->buildDefaultMail('GoPayNotify - Payment not paid.');
+		$after = time();
+
+		$text = quoted_printable_decode($mail['body']);
+		$this->assertMatchesRegularExpression('~^time: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d\d:\d\d\R+source: ~m', $text);
+		preg_match('~^time: (.+)$~m', $text, $m);
+		$time = \DateTimeImmutable::createFromFormat('Y-m-d H:i:s P', trim($m[1]))->getTimestamp();
+		$this->assertGreaterThanOrEqual($before, $time);
+		$this->assertLessThanOrEqual($after, $time);
+	}
 }

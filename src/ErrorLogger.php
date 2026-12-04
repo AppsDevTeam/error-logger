@@ -451,13 +451,19 @@ final class ErrorLogger extends Logger
 		$separator = md5(time());
 		$eol = "\n";
 
+		// The e-mail is built while the error is being logged, so this is the time of the error. A message stuck
+		// in a mail queue arrives later, the Date header and the arrival time of the client do not tell it.
+		$text = $this->formatMessage($message) . "\n\n"
+			. 'time: ' . date('Y-m-d H:i:s P') . "\n"
+			. 'source: ' . $this->scrubUrl(Helpers::getSource());
+
 		$bodyParts = [
 			// Text email
 			// quoted-printable wraps long lines - sendmail (dma) refuses a message with a line over 998 characters
 			// (RFC 5322) with exit code 65, and an exception message often carries the whole URL of an API call
 			"Content-Type: text/plain; charset=\"UTF-8\"" . $eol .
 			"Content-Transfer-Encoding: quoted-printable" . $eol . $eol .
-			quoted_printable_encode($this->formatMessage($message) . "\n\nsource: " . $this->scrubUrl(Helpers::getSource())),
+			quoted_printable_encode($text),
 		];
 
 		if ($exceptionFile && $this->includeExceptionFile) {

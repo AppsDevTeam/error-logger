@@ -27,6 +27,21 @@ if (!\Tracy\Debugger::$productionMode) {
 }
 ````
 
+E-mail
+------
+
+The text of the default e-mail is the error message, the time of the error and the URL (or the CLI command):
+
+````
+<Error message>
+
+time: <Exact time in Y-m-d H:i:s P format>
+source: <Source URL>
+````
+
+The time is taken when the error is logged (in the timezone of the application), so an e-mail stuck in a mail queue
+still says when the error happened. A custom `$logger->mailer` builds its own e-mail.
+
 Log rotation
 ------------
 
