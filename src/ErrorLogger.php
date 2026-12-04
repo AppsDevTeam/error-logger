@@ -122,6 +122,14 @@ final class ErrorLogger extends Logger
 				return $isSensitive($key, $value);
 			};
 		}
+		// The Environment section also prints phpinfo() and the ini directives, values the scrubber never sees by a key -
+		// e.g. `sendmail_path = sendmail --key <mail API key>` from the Docker image went out in every error e-mail.
+		// The logged report leaves it out; the request is in its own section, the BlueScreen in the browser keeps it.
+		$hasShowEnvironment = property_exists($blueScreen, 'showEnvironment');
+		$showEnvironment = $hasShowEnvironment ? $blueScreen->showEnvironment : null;
+		if ($hasShowEnvironment) {
+			$blueScreen->showEnvironment = false;
+		}
 		$restoreTraces = null;
 		try {
 			if ($message instanceof \Throwable) {
@@ -135,6 +143,9 @@ final class ErrorLogger extends Logger
 		} finally {
 			if ($hasScrubber) {
 				$blueScreen->scrubber = $scrubber;
+			}
+			if ($hasShowEnvironment) {
+				$blueScreen->showEnvironment = $showEnvironment;
 			}
 			if ($restoreTraces) {
 				$restoreTraces();

@@ -66,10 +66,11 @@ final class MarkdownReportTest extends TestCase
 		$this->assertCount(1, $files);
 		$html = (string) file_get_contents($files[0]);
 		$this->assertStringContainsString('visible-user', $html);
-		// the environment and the headers are dumped (otherwise the checks below would pass for nothing)
-		$this->assertStringContainsString('visible-env', $html);
+		// the headers are dumped (otherwise the checks below would pass for nothing)
 		$this->assertStringContainsString('visible-header', $html);
-		// the environment, request headers, cookies, $_GET and call arguments, with the default scrubber of Tracy
+		// the Environment section with phpinfo() and ini directives (sendmail_path with a key) is left out
+		$this->assertStringNotContainsString('visible-env', $html);
+		// request headers, cookies, $_GET, call arguments and the ini values, with the default scrubber of Tracy
 		$this->assertStringNotContainsString($secret(''), $html);
 		foreach (glob($this->dir . '/*.log') ?: [] as $file) {
 			$this->assertStringNotContainsString($secret('query'), (string) file_get_contents($file), basename($file));
@@ -85,7 +86,14 @@ final class MarkdownReportTest extends TestCase
 		fclose($socket);
 
 		$this->server = proc_open(
-			[PHP_BINARY, '-d', 'zend.exception_ignore_args=0', '-S', "127.0.0.1:$port", __DIR__ . '/fixtures/web.php'],
+			[
+				PHP_BINARY,
+				'-d', 'zend.exception_ignore_args=0',
+				// the mail API key on the command line of the sendmail wrapper of the Docker image, shown by phpinfo()
+				'-d', 'sendmail_path=sendmail --key sec' . 'ret-ini-key',
+				'-S', "127.0.0.1:$port",
+				__DIR__ . '/fixtures/web.php',
+			],
 			[1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
 			$pipes,
 			null,

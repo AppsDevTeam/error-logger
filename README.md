@@ -55,8 +55,10 @@ scrubber of the BlueScreen (keyed by name) does not apply there. ErrorLogger the
 The same check applies to the HTML report (`exception--*.html`, attached to the e-mail) while the exception is logged:
 ErrorLogger wraps the BlueScreen `scrubber` for the time of logging, so the environment in `$_SERVER` (`MAILAPI_KEY`,
 `DB_PASSWORD`, `*_SECRET` from the `env_file` of the container), request headers, cookies, `$_GET` and call arguments
-matching `$sensitiveKeys` are hidden too, without any configuration in the project. The BlueScreen shown in the browser
-in debug mode stays as it is. The exception message itself is never scrubbed.
+matching `$sensitiveKeys` are hidden too, without any configuration in the project. The Environment section
+(`$_SERVER`, constants, ini directives and `phpinfo()`) is left out of the logged report altogether: ini values have
+no key the scrubber could match, e.g. `sendmail_path = sendmail --key <mail API key>` of a Docker image. The BlueScreen
+shown in the browser in debug mode stays as it is. The exception message itself is never scrubbed.
 
 ````php
 $logger->sensitiveKeys = '~pass|secret|token|iban~i';
