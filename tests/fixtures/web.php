@@ -6,6 +6,9 @@ use ADT\ErrorLogger;
 use Tracy\Debugger;
 use Tracy\ILogger;
 
+// php-fpm with clear_env = no (the env_file of the container) puts the environment into $_SERVER, the built-in server does not
+$_SERVER += getenv();
+
 Debugger::$logDirectory = (string) getenv('ERROR_LOGGER_TEST_DIR');
 $logger = ErrorLogger::install('errors@example.com');
 $logger->mailer = function ($message, string $email, ?string $exceptionFile, ?string $exceptionMdFile): void {

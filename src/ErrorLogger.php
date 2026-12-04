@@ -109,6 +109,19 @@ final class ErrorLogger extends Logger
 				$_SERVER[$key] = $key === 'QUERY_STRING' ? $this->scrubQuery($_SERVER[$key]) : $this->scrubUrl($_SERVER[$key]);
 			}
 		}
+		// The HTML report (written to the log directory and attached to the e-mail) dumps $_SERVER with the environment,
+		// the request headers, $_GET and call arguments through the scrubber of the BlueScreen. The default keysToHide
+		// of Tracy knows passwords only, so MAILAPI_KEY, *_SECRET, X-Api-Key ... went out readable unless the project
+		// configured its own - the check of the markdown report applies to the HTML one for the whole logging too.
+		$blueScreen = $this->getReportBlueScreen();
+		$hasScrubber = property_exists($blueScreen, 'scrubber');
+		$scrubber = $hasScrubber ? $blueScreen->scrubber : null;
+		if ($hasScrubber) {
+			$isSensitive = $this->createSensitivityCheck();
+			$blueScreen->scrubber = function ($key, $value = null, $class = null) use ($isSensitive): bool {
+				return $isSensitive($key, $value);
+			};
+		}
 		$restoreTraces = null;
 		try {
 			if ($message instanceof \Throwable) {
@@ -120,6 +133,9 @@ final class ErrorLogger extends Logger
 			}
 			return parent::log($message, $level);
 		} finally {
+			if ($hasScrubber) {
+				$blueScreen->scrubber = $scrubber;
+			}
 			if ($restoreTraces) {
 				$restoreTraces();
 			}
