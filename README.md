@@ -67,6 +67,39 @@ deleted.
 $logger->maxEmailsPerOriginPerDay = 3;
 ````
 
+Log line for a collector
+------------------------
+
+Every logged `warning`, `error`, `exception` and `critical` (`$stderrLevels`) is written as one JSON line to stderr,
+before the e-mail limits apply, so a log collector (docker logs -> Loki) sees every occurrence and can count the trend
+of an error. Tracy in production logs PHP warnings, notices and deprecations as `error`.
+
+````json
+{"logger":"adt/error-logger","level":"exception","type":"RuntimeException","fingerprint":"951f57540dc8","origin":"a5b53fe43192","source":"https://example.com/orders?token=*****","report":"exception--2026-12-06--14-15--1e8869eca8.html","message":"RuntimeException: Order 42 failed in /app/Order.php:9"}
+````
+
+- `type` - the exception class, or the PHP error type (`Warning`, `Deprecated` ...), `message` for a logged text,
+- `fingerprint` - the key of the e-mail duplicate check (the message without digits, paths and protocols),
+  the same error has the same one across requests and releases,
+- `origin` - the place in the code (the stack trace, see E-mail limits),
+- `source` - the URL with secrets of the query string scrubbed, or the CLI command,
+- `report` - the HTML report in the log directory, for an exception,
+- `message` - the first line of the error (`caused by` chain included); the line is cut to `$maxStderrLineLength`
+  (1000 bytes), PHP-FPM splits longer lines of its workers (`log_limit`).
+
+The message is not scrubbed, like in the log file and the e-mail.
+
+By default the lines are written in production mode only, and only where stderr is docker logs: under PHP-FPM
+(the image needs `catch_workers_output = yes`, `appsdevteam/php` has it), in CLI as the main process of the container
+or its child (a worker under supervisord with `stdout_logfile=/dev/stdout`). A command run by cron through
+`docker exec` writes nothing: its stderr goes to cron, the line would end up in the cron output and its e-mails.
+
+````php
+$logger->stderr = false;                  // off
+$logger->stderr = 'php://stderr';         // always to stderr
+$logger->stderrLevels = [ILogger::ERROR, ILogger::EXCEPTION, ILogger::CRITICAL];
+````
+
 Log rotation
 ------------
 
