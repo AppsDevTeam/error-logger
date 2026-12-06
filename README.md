@@ -100,6 +100,52 @@ $logger->stderr = 'php://stderr';         // always to stderr
 $logger->stderrLevels = [ILogger::ERROR, ILogger::EXCEPTION, ILogger::CRITICAL];
 ````
 
+Security events
+---------------
+
+A failed login, a rejected API key, a captcha or a ban is not an error, but the trend of such events shows an attack.
+`ErrorLogger::security()` records one with the installed logger, from anywhere in the project:
+
+````php
+use ADT\ErrorLogger;
+
+ErrorLogger::security('api.auth_failed', ['partner' => $partnerId, 'reason' => 'unknown secret']);
+ErrorLogger::security('form.ban', ['partner' => $partnerId, 'leads' => $count]);
+````
+
+It writes one JSON line to stderr under the same conditions as the error lines (production mode, only where stderr is
+docker logs, `$logger->stderr`; `$stderrLevels` do not apply):
+
+````json
+{"logger":"adt/error-logger","level":"security","event":"api.auth_failed","time":"2026-12-06T14:15:00+01:00","ip":"203.0.113.7","source":"https://example.com/api/lead?secret=*****","context":{"partner":42,"reason":"unknown secret"}}
+````
+
+- `level` - always `security` (the error lines have `warning`, `error`, `exception`, `critical`),
+- `event` - the name of the event, characters other than letters, digits, `_ . : -` replaced by `_`, at most 64 bytes,
+- `time` - ISO 8601 in the timezone of the application,
+- `ip` - `REMOTE_ADDR` (behind a proxy the address nginx sets with `real_ip`), on purpose despite being personal data:
+  the events are kept for the security of the application and without the address they show no attacker,
+- `source` - the URL with secrets and personal data of the query string scrubbed, or the CLI command,
+- `context` - the context:
+  - a value whose name is a secret or personal data (`ADT\SensitiveName`, see below) or matches `$sensitiveKeys` is
+    replaced by `*****` - the same names as in the reports, also `ip` or `email` of the context,
+  - a string loses control characters, line breaks, bidi and zero-width characters (invalid UTF-8 becomes `?`) and is
+    cut to `$maxSecurityValueLength` (200) bytes, an integer, a float, a boolean and null stay as they are,
+  - an array or an object is replaced by `(array)` / `(ClassName)`,
+  - a line over `$maxStderrLineLength` gets shorter values first, then loses the last fields of the context.
+
+Pass identifiers (a partner, a reason, a count), not the submitted values. The same event is also appended to
+`security.log` of the log directory (rotated like the other logs), so a project without a log collector, the debug
+mode and a cron command keep a local trail:
+
+````
+[2026-12-06 14-15-00] api.auth_failed {"ip":"203.0.113.7","partner":42,"reason":"unknown secret"}  @  https://example.com/api/lead?secret=*****
+````
+
+A security event is never e-mailed and does not count into the e-mail limits. Rate limiting (blocking an IP after
+N failed attempts) is up to the project. Without an installed ErrorLogger `security()` uses a new one on
+`Debugger::$logDirectory`; a project holding its logger can call `$logger->logSecurity()`.
+
 Log rotation
 ------------
 
