@@ -241,7 +241,7 @@ final class ErrorLogger extends Logger
 	private function createSensitivityCheck(): callable
 	{
 		$blueScreen = $this->getReportBlueScreen();
-		$scrubber = $blueScreen->scrubber ?? null; // Tracy < 2.8 has no scrubber
+		$scrubber = $blueScreen->scrubber;
 		$keysToHide = array_map('strtolower', $blueScreen->keysToHide ?? []);
 		return function ($key, $value = null) use ($scrubber, $keysToHide): bool {
 			$key = (string) $key;
@@ -268,7 +268,7 @@ final class ErrorLogger extends Logger
 			}
 		};
 		try {
-			foreach (self::getExceptionChain($exception) as $ex) {
+			foreach (Helpers::getExceptionChain($exception) as $ex) {
 				$property = new \ReflectionProperty($ex instanceof \Exception ? \Exception::class : \Error::class, 'trace');
 				if (PHP_VERSION_ID < 80100) {
 					$property->setAccessible(true);
@@ -284,20 +284,6 @@ final class ErrorLogger extends Logger
 			throw $e;
 		}
 		return $restore;
-	}
-
-	/** @return list<\Throwable> */
-	private static function getExceptionChain(\Throwable $exception): array
-	{
-		// Tracy < 2.8.7 does not have it, a fatal error in the logger would lose the error itself
-		if (method_exists(Helpers::class, 'getExceptionChain')) {
-			return Helpers::getExceptionChain($exception);
-		}
-		$chain = [$exception];
-		while (($exception = $exception->getPrevious()) && !in_array($exception, $chain, true)) {
-			$chain[] = $exception;
-		}
-		return $chain;
 	}
 
 	private function renderScrubbedMarkdown(\Throwable $exception): string
@@ -378,7 +364,7 @@ final class ErrorLogger extends Logger
 	private function scrubQueryParams(\Throwable $exception): \Closure
 	{
 		$originals = [];
-		foreach (self::getExceptionChain($exception) as $ex) {
+		foreach (Helpers::getExceptionChain($exception) as $ex) {
 			if (!$ex instanceof \PDOException || !property_exists($ex, 'params')) {
 				continue;
 			}
