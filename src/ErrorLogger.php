@@ -49,7 +49,8 @@ final class ErrorLogger extends Logger
 
 	/**
 	 * Names of request headers, query parameters, call arguments and dumped keys whose values are left out
-	 * of the markdown exception report (on top of the scrubber and keysToHide of the BlueScreen)
+	 * of the reports, on top of the secrets and personal data recognized by SensitiveName (the rules of the anonymized
+	 * database export) and the scrubber and keysToHide of the BlueScreen - a project adds its own names here
 	 */
 	public string $sensitiveKeys = '~pass|pwd|secret|token|(^|[_-])(api)?key($|[_-])|apikey|salt|dsn'
 		. '|(^|[_-])auth|authorization|cookie|sessid|session|bypass|app-debug~i';
@@ -245,6 +246,7 @@ final class ErrorLogger extends Logger
 		return function ($key, $value = null) use ($scrubber, $keysToHide): bool {
 			$key = (string) $key;
 			return (bool) preg_match($this->sensitiveKeys, $key)
+				|| SensitiveName::isSensitive($key, $value)
 				|| in_array(strtolower($key), $keysToHide, true)
 				|| ($scrubber !== null && $scrubber($key, $value, null));
 		};
@@ -402,7 +404,7 @@ final class ErrorLogger extends Logger
 		$pairs = [];
 		foreach (explode('&', $query) as $pair) {
 			$kv = explode('=', $pair, 2);
-			$pairs[] = isset($kv[1]) && preg_match($this->sensitiveKeys, urldecode($kv[0]))
+			$pairs[] = isset($kv[1]) && (preg_match($this->sensitiveKeys, urldecode($kv[0])) || SensitiveName::isSensitive(urldecode($kv[0])))
 				? $kv[0] . '=*****'
 				: $pair;
 		}
