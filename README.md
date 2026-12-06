@@ -51,8 +51,12 @@ E-mail limits
   exception class and stack trace, or the same stack of the `Debugger::log()` call for a message. A message carrying
   text from the request (a URL, a referrer) is a new error for the duplicate check every time, so without it anonymous
   requests could use up the daily limit and the real errors of the day would not be e-mailed.
+  For an exception the place is its whole stack, so different errors are different places. For a message it is the
+  stack of the logger call only: a central `Debugger::log($text, ILogger::ERROR)` (the loop of a worker, a cron
+  dispatcher) is one place and sends at most 10 e-mails a day whatever it logs - raise the limit for such a project
+  or log exceptions instead of texts.
 - **Per day:** at most `$maxEmailsPerDay` (100) e-mails a day; the first error over it sends one e-mail saying that the
-  limit was reached, the next errors of the day are only written to the log.
+  limit was reached, with the first line of that error, the next errors of the day are only written to the log.
 - **Per request:** at most `$maxEmailsPerRequest` (10).
 
 The counters live in `error-logger-emails.json` in the log directory (under a lock, with hashes of the e-mailed

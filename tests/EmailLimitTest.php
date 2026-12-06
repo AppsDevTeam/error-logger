@@ -59,6 +59,7 @@ final class EmailLimitTest extends TestCase
 		}
 		$this->assertCount(6, $this->sent);
 		$this->assertStringContainsString('limit of 5 e-mails per day was reached', $this->sent[5]);
+		$this->assertStringContainsString('The first error over the limit: Error ' . $this->word(5), $this->sent[5]);
 		$this->assertLessThan(1024, filesize($this->dir . '/error-logger-emails.json'));
 
 		// the next day starts with an empty limit, the e-mailed messages stay snoozed

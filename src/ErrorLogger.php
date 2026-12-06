@@ -435,8 +435,11 @@ final class ErrorLogger extends Logger
 		$decision = $this->reserveEmail(md5($this->sanitizeString($message)), $this->getOrigin($message));
 
 		if ($decision === 'limit') {
+			// the error over the limit is not e-mailed itself - its first line at least says what started to flood
+			$text = $message instanceof \Throwable ? get_class($message) . ': ' . $message->getMessage() : (string) $message;
+			$firstLine = mb_substr(strtok($text, "\r\n") ?: '', 0, 300);
 			$message = 'ErrorLogger: the limit of ' . $this->maxEmailsPerDay . ' e-mails per day was reached, further errors of '
-				. date('Y-m-d') . ' are only written to the log.';
+				. date('Y-m-d') . ' are only written to the log. The first error over the limit: ' . $firstLine;
 			call_user_func($this->mailer, $message, implode(', ', (array)$this->email), null, null);
 			$this->sentEmailsPerRequest++;
 			return;
