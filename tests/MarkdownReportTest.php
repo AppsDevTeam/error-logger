@@ -3,6 +3,7 @@
 namespace ADT\ErrorLogger\Tests;
 
 use PHPUnit\Framework\TestCase;
+use Tracy\BlueScreen;
 
 final class MarkdownReportTest extends TestCase
 {
@@ -52,16 +53,22 @@ final class MarkdownReportTest extends TestCase
 			. '&customer_email=' . $secret('email') . '&phoneNationalNumber=' . $secret('phone') . '&lat=' . $secret('lat'), false, $context);
 
 		$attached = (string) @file_get_contents($this->dir . '/attached.md');
-		$this->assertStringContainsString('## HTTP Request', $attached);
-		$this->assertStringContainsString('signIn', $attached);
-		$this->assertStringContainsString('visible-user', $attached);
-		$this->assertStringContainsString('visible-header', $attached);
-		$this->assertStringContainsString('page=visible-page', $attached);
-
 		$files = glob($this->dir . '/exception--*.md') ?: [];
-		$this->assertCount(1, $files);
-		foreach ([$attached, (string) file_get_contents($files[0])] as $markdown) {
-			$this->assertStringNotContainsString($secret(''), $markdown);
+		// Tracy < 2.12 writes no markdown report (BlueScreen::renderAgent), the HTML one is checked alone
+		if (!method_exists(BlueScreen::class, 'renderAgent')) {
+			$this->assertFileDoesNotExist($this->dir . '/attached.md');
+			$this->assertCount(0, $files);
+		} else {
+			$this->assertStringContainsString('## HTTP Request', $attached);
+			$this->assertStringContainsString('signIn', $attached);
+			$this->assertStringContainsString('visible-user', $attached);
+			$this->assertStringContainsString('visible-header', $attached);
+			$this->assertStringContainsString('page=visible-page', $attached);
+
+			$this->assertCount(1, $files);
+			foreach ([$attached, (string) file_get_contents($files[0])] as $markdown) {
+				$this->assertStringNotContainsString($secret(''), $markdown);
+			}
 		}
 		$files = glob($this->dir . '/exception--*.html') ?: [];
 		$this->assertCount(1, $files);

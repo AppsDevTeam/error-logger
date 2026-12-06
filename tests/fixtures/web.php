@@ -12,7 +12,9 @@ $_SERVER += getenv();
 Debugger::$logDirectory = (string) getenv('ERROR_LOGGER_TEST_DIR');
 $logger = ErrorLogger::install('errors@example.com');
 $logger->mailer = function ($message, string $email, ?string $exceptionFile, ?string $exceptionMdFile): void {
-	copy((string) $exceptionMdFile, Debugger::$logDirectory . '/attached.md');
+	if ($exceptionMdFile !== null) {
+		copy($exceptionMdFile, Debugger::$logDirectory . '/attached.md');
+	}
 };
 
 function signIn(string $user, string $password, string ...$scopes): void
