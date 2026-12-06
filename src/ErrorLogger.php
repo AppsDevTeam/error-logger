@@ -54,6 +54,23 @@ final class ErrorLogger extends Logger
 	public string $sensitiveKeys = '~pass|pwd|secret|token|(^|[_-])(api)?key($|[_-])|apikey|salt|dsn'
 		. '|(^|[_-])auth|authorization|cookie|sessid|session|bypass|app-debug~i';
 
+	/**
+	 * Levels written as one JSON line to $stderr for a log collector (docker logs -> Loki), every one of them,
+	 * regardless of the e-mail limits. Tracy in production logs PHP warnings, notices and deprecations as ERROR.
+	 * @var list<string>
+	 */
+	public array $stderrLevels = [self::WARNING, self::ERROR, self::EXCEPTION, self::CRITICAL];
+
+	/**
+	 * Target of the JSON lines: null = chosen automatically in production mode (see README), false = none,
+	 * a string = this stream or file
+	 * @var string|false|null
+	 */
+	public $stderr = null;
+
+	/** PHP-FPM splits a line of a worker longer than its log_limit (1024 by default), which breaks the JSON */
+	public int $maxStderrLineLength = 1000;
+
 	private const EMAIL_STATE_FILE = 'error-logger-emails.json';
 
 	/** Bookkeeping files of older versions, deleted by rotate() */
@@ -68,6 +85,9 @@ final class ErrorLogger extends Logger
 
 	/** The one of Tracy\Logger is private */
 	private ?BlueScreen $reportBlueScreen;
+
+	/** @var resource|false|null */
+	private $stderrHandle = null;
 
 	public function __construct($directory, $email = null, ?BlueScreen $blueScreen = null)
 	{
@@ -139,6 +159,8 @@ final class ErrorLogger extends Logger
 		}
 		$restoreTraces = $restoreQueryParams = null;
 		try {
+			// before the log file and the e-mail: an unwritable log directory throws in parent::log()
+			$this->writeStderr($message, $level);
 			if ($message instanceof \Throwable) {
 				// kept for the whole logging: parent::log() renders the HTML report and the e-mail from the same traces
 				$restoreTraces = $this->scrubTraces($message);
@@ -625,6 +647,87 @@ final class ErrorLogger extends Logger
 				'body' => $body
 			]
 		);
+	}
+
+	private function writeStderr($message, string $level): void
+	{
+		try {
+			if (!in_array($level, $this->stderrLevels, true) || !$handle = $this->getStderrHandle()) {
+				return;
+			}
+			$text = (string) preg_replace('~\s*\r?\n\s*~', ' ', static::formatMessage($message));
+			$record = [
+				'logger' => 'adt/error-logger',
+				'level' => $level,
+				'type' => $this->getErrorType($message, $text),
+				// the key of the e-mail duplicate check: the same error with other numbers, paths or URLs
+				'fingerprint' => substr(md5($this->sanitizeString($message)), 0, 12),
+				'origin' => substr($this->getOrigin($message), 0, 12),
+				'source' => mb_strcut($this->scrubUrl(Helpers::getSource()), 0, 200, 'UTF-8'),
+				'report' => $message instanceof \Throwable ? basename($this->getExceptionFile($message, $level)) : null,
+				'message' => '',
+			];
+			$flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE;
+			$max = $this->maxStderrLineLength - 1;
+			$cut = max(0, $max - strlen((string) json_encode($record, $flags)));
+			// escaping makes the encoded message longer than the cut text (quotes, control characters)
+			do {
+				$record['message'] = mb_strcut($text, 0, $cut, 'UTF-8');
+				$line = (string) json_encode($record, $flags);
+				$cut = (int) ($cut * 0.8);
+			} while (strlen($line) > $max && $cut > 0);
+			@fwrite($handle, $line . "\n");
+		} catch (\Throwable $e) {
+			// the log file and the e-mail must not depend on the collector line
+		}
+	}
+
+	/** @return resource|false */
+	private function getStderrHandle()
+	{
+		if ($this->stderrHandle === null) {
+			$target = $this->stderr ?? $this->detectStderr();
+			$this->stderrHandle = $target ? (@fopen($target, 'a') ?: false) : false;
+		}
+		return $this->stderrHandle;
+	}
+
+	/**
+	 * Docker logs are the output of the main process of the container: PHP-FPM collects the stderr of its workers
+	 * (catch_workers_output), supervisord the output of its programs (stdout_logfile=/dev/stdout). A command run
+	 * by cron through `docker exec` (parent PID 0) has the stderr of cron - the lines would end up in the cron
+	 * output and its e-mails. PHP cannot open /proc/1/fd/2 (it resolves the link to "pipe:[...]").
+	 */
+	private function detectStderr(): ?string
+	{
+		if (Debugger::$productionMode !== true) {
+			return null;
+		} elseif (PHP_SAPI === 'fpm-fcgi') {
+			return 'php://stderr';
+		} elseif (PHP_SAPI === 'cli' && (getmypid() === 1 || self::getParentPid() === 1)) {
+			return 'php://stderr';
+		}
+		return null;
+	}
+
+	private static function getParentPid(): ?int
+	{
+		if (function_exists('posix_getppid')) {
+			return posix_getppid();
+		}
+		$stat = @file_get_contents('/proc/self/stat');
+		return $stat && preg_match('~\) \S (\d+)~', $stat, $m) ? (int) $m[1] : null;
+	}
+
+	private function getErrorType($message, string $text): string
+	{
+		if ($message instanceof \ErrorException) {
+			return Helpers::errorTypeToString($message->getSeverity());
+		} elseif ($message instanceof \Throwable) {
+			return get_class($message);
+		}
+		// a PHP warning, notice or deprecation not escalated by Debugger::$logSeverity comes as a string
+		return preg_match('~^PHP ([A-Z][A-Za-z ]*?): ~', $text, $m) ? $m[1] : 'message';
 	}
 
 	private function sanitizeString($string): string
