@@ -62,7 +62,7 @@ final class DatabaseReportTest extends TestCase
 		$attachments = [];
 		$logger = new ErrorLogger($this->dir, 'errors@example.com', $blueScreen);
 		$logger->mailer = function ($message, string $to, ?string $exceptionFile, ?string $exceptionMdFile) use (&$attachments): void {
-			$attachments = [(string) file_get_contents((string) $exceptionFile), (string) file_get_contents((string) $exceptionMdFile)];
+			$attachments = [(string) file_get_contents((string) $exceptionFile), $exceptionMdFile === null ? null : (string) file_get_contents($exceptionMdFile)];
 		};
 		$logger->log($e, ErrorLogger::EXCEPTION);
 
@@ -70,8 +70,13 @@ final class DatabaseReportTest extends TestCase
 		[$html, $markdown] = $attachments;
 		// the SQL panel and the SQL in the call arguments stay
 		$this->assertMatchesRegularExpression('~class="tracy-toggle">SQL</a>.*INSERT INTO</strong> \[lead\]~s', $html);
-		$this->assertStringContainsString('INSERT INTO', $markdown);
-		foreach ([$html, $markdown] as $report) {
+		// Tracy < 2.12 writes no markdown report (BlueScreen::renderAgent), the HTML one is checked alone
+		if (method_exists(BlueScreen::class, 'renderAgent')) {
+			$this->assertStringContainsString('INSERT INTO', (string) $markdown);
+		} else {
+			$this->assertNull($markdown);
+		}
+		foreach (array_filter([$html, $markdown]) as $report) {
 			$this->assertStringNotContainsString($phone, $report);
 			$this->assertStringNotContainsString($email, $report);
 		}
