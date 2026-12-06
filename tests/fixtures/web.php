@@ -11,6 +11,7 @@ $_SERVER += getenv();
 
 Debugger::$logDirectory = (string) getenv('ERROR_LOGGER_TEST_DIR');
 $logger = ErrorLogger::install('errors@example.com');
+$logger->stderr = Debugger::$logDirectory . '/stderr';
 $logger->mailer = function ($message, string $email, ?string $exceptionFile, ?string $exceptionMdFile): void {
 	copy((string) $exceptionMdFile, Debugger::$logDirectory . '/attached.md');
 };
@@ -26,6 +27,7 @@ try {
 	signIn('visible-user', $password, 'sec' . 'ret-scope');
 } catch (Throwable $e) {
 	Debugger::log($e, ILogger::EXCEPTION);
+	ErrorLogger::security('auth.sign_in_failed', ['user' => 'visible-user', 'password' => $password]);
 	file_put_contents(
 		Debugger::$logDirectory . '/trace-restored',
 		($e->getTrace()[0]['args'][1] ?? null) === $password ? 'yes' : 'no'

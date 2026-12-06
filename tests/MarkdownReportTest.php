@@ -83,6 +83,18 @@ final class MarkdownReportTest extends TestCase
 			$this->assertStringNotContainsString($secret($personal), $attached);
 		}
 		$this->assertSame('yes', @file_get_contents($this->dir . '/trace-restored'));
+
+		$lines = array_map('json_decode', file($this->dir . '/stderr', FILE_IGNORE_NEW_LINES) ?: []);
+		$security = end($lines);
+		$this->assertSame('auth.sign_in_failed', $security->event);
+		$this->assertSame('127.0.0.1', $security->ip);
+		$this->assertSame("http://127.0.0.1:$port/sign-in?token=*****&page=visible-page&customer_email=*****&phoneNationalNumber=*****&lat=*****", $security->source);
+		$this->assertSame('visible-user', $security->context->user);
+		$this->assertSame('*****', $security->context->password);
+		foreach (['stderr', 'security.log'] as $file) {
+			$this->assertStringNotContainsString($secret(''), (string) file_get_contents($this->dir . '/' . $file), $file);
+		}
+		$this->assertStringContainsString('auth.sign_in_failed {"ip":"127.0.0.1","user":"visible-user","password":"*****"}', (string) file_get_contents($this->dir . '/security.log'));
 	}
 
 	private function startServer(): int

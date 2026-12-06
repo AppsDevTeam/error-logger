@@ -10,6 +10,9 @@ use Tracy\Logger;
 
 final class ErrorLogger extends Logger
 {
+	/** Level of security events (security.log), never e-mailed */
+	public const SECURITY = 'security';
+
 	/**
 	 * Maximum number of emails per day
 	 * @var int
@@ -71,6 +74,9 @@ final class ErrorLogger extends Logger
 
 	/** PHP-FPM splits a line of a worker longer than its log_limit (1024 by default), which breaks the JSON */
 	public int $maxStderrLineLength = 1000;
+
+	/** Bytes of a string value of the context of a security event */
+	public int $maxSecurityValueLength = 200;
 
 	private const EMAIL_STATE_FILE = 'error-logger-emails.json';
 
@@ -682,6 +688,94 @@ final class ErrorLogger extends Logger
 		} catch (\Throwable $e) {
 			// the log file and the e-mail must not depend on the collector line
 		}
+	}
+
+	/**
+	 * Records a security event (a failed login, a rejected API key, a captcha, a ban ...) with the installed logger:
+	 * one JSON line to stderr under the same conditions as the error lines and a line in security.log.
+	 * Never e-mailed. Values of the context whose name is a secret or personal data are replaced by *****.
+	 *
+	 * @param array<string, scalar|null> $context identifiers only (partner ID, reason), not the submitted values
+	 */
+	public static function security(string $event, array $context = []): void
+	{
+		$logger = Debugger::getLogger();
+		($logger instanceof self ? $logger : new self(Debugger::$logDirectory))->logSecurity($event, $context);
+	}
+
+	/**
+	 * @param array<string, scalar|null> $context
+	 */
+	public function logSecurity(string $event, array $context = []): void
+	{
+		$event = substr((string) preg_replace('~[^\w.:-]+~', '_', $event), 0, 64);
+		$ip = isset($_SERVER['REMOTE_ADDR']) && is_string($_SERVER['REMOTE_ADDR']) ? substr($_SERVER['REMOTE_ADDR'], 0, 45) : null;
+		$flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR;
+
+		$handle = $this->getStderrHandle();
+		if ($handle) {
+			try {
+				$record = [
+					'logger' => 'adt/error-logger',
+					'level' => self::SECURITY,
+					'event' => $event,
+					'time' => date('c'),
+					'ip' => $ip,
+					'source' => mb_strcut($this->scrubUrl(Helpers::getSource()), 0, 200, 'UTF-8'),
+					'context' => [],
+				];
+				$max = $this->maxStderrLineLength - 1;
+				$valueLength = $this->maxSecurityValueLength;
+				do {
+					$record['context'] = (object) $this->sanitizeSecurityContext($context, $valueLength);
+					$line = (string) json_encode($record, $flags);
+					$valueLength = (int) ($valueLength * 0.8);
+				} while (strlen($line) > $max && $valueLength > 0);
+				$fields = (array) $record['context'];
+				while (strlen($line) > $max && $fields) {
+					array_pop($fields);
+					$record['context'] = (object) $fields;
+					$line = (string) json_encode($record, $flags);
+				}
+				@fwrite($handle, $line . "\n");
+			} catch (\Throwable $e) {
+				// the log file must not depend on the collector line
+			}
+		}
+
+		// a trail where no collector reads stderr (debug mode, a cron command, a server without Loki);
+		// the context is JSON, so a value cannot fake another field of the line
+		if ($this->directory && is_dir($this->directory)) {
+			$fields = ['ip' => $ip] + $this->sanitizeSecurityContext($context, $this->maxSecurityValueLength);
+			$this->log($event . ' ' . json_encode($fields, $flags), self::SECURITY);
+		}
+	}
+
+	/**
+	 * @param array<mixed> $context
+	 * @return array<string, scalar|null>
+	 */
+	private function sanitizeSecurityContext(array $context, int $valueLength): array
+	{
+		$sanitized = [];
+		foreach ($context as $key => $value) {
+			$key = substr((string) preg_replace('~[^\w.-]+~', '_', (string) $key), 0, 64);
+			if (preg_match($this->sensitiveKeys, $key) || SensitiveName::isSensitive($key, $value)) {
+				$value = '*****';
+			} elseif (is_float($value) && !is_finite($value)) {
+				$value = (string) $value;
+			} elseif (is_object($value) || is_array($value) || is_resource($value)) {
+				// an object or an array may carry anything, the log gets identifiers only
+				$value = '(' . (is_object($value) ? get_class($value) : gettype($value)) . ')';
+			}
+			if (is_string($value)) {
+				// values often come from the request: no line breaks, bidi overrides or zero-width characters
+				$value = (string) preg_replace('~[\p{Cc}\p{Cf}\x{2028}\x{2029}]+~u', '', mb_scrub($value, 'UTF-8'));
+				$value = mb_strcut($value, 0, $valueLength, 'UTF-8');
+			}
+			$sanitized[$key] = $value;
+		}
+		return $sanitized;
 	}
 
 	/** @return resource|false */
