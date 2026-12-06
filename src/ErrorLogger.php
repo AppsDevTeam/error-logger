@@ -2,7 +2,6 @@
 
 namespace ADT;
 
-use DateTime;
 use RuntimeException;
 use Tracy\BlueScreen;
 use Tracy\Debugger;
@@ -15,29 +14,30 @@ final class ErrorLogger extends Logger
 	 * Maximum number of emails per day
 	 * @var int
 	 */
-	public int $maxEmailsPerDay;
+	public int $maxEmailsPerDay = 100;
+
+	/**
+	 * Maximum number of emails per day about errors logged from the same place (the same stack trace)
+	 */
+	public int $maxEmailsPerOriginPerDay = 10;
 
 	/**
 	 * Maximum number of emails per request
 	 * @var int
 	 */
-	public int $maxEmailsPerRequest;
+	public int $maxEmailsPerRequest = 10;
 
 	/**
 	 * Regular expression which removes matches before checking if email was already sent
 	 * @var string
 	 */
-	public string $errorMessageSanitizeRegex;
+	public string $errorMessageSanitizeRegex = '~\d|(/[^\s]*)|(\w+://)~';
 
 	/**
 	 * Include exception file as an attachment?
 	 */
-	public bool $includeExceptionFile;
+	public bool $includeExceptionFile = true;
 
-	/**
-	 * Number of emails in current request
-	 * @var int
-	 */
 	/** Log over this size (bytes) is renamed to <name>.log-<date> before the next write */
 	public int $maxLogSize = 10 * 1024 * 1024;
 
@@ -53,6 +53,13 @@ final class ErrorLogger extends Logger
 	 */
 	public string $sensitiveKeys = '~pass|pwd|secret|token|(^|[_-])(api)?key($|[_-])|apikey|salt|dsn'
 		. '|(^|[_-])auth|authorization|cookie|sessid|session|bypass|app-debug~i';
+
+	private const EMAIL_STATE_FILE = 'error-logger-emails.json';
+
+	/** Bookkeeping files of older versions, deleted by rotate() */
+	private const LEGACY_FILES = ['error-snooze.log', 'max-emails-per-day.log'];
+
+	private const DATABASE_CLASSES = '~^(Nette\\\\Database|Dibi|Doctrine\\\\DBAL)\\\\~';
 
 	private int $sentEmailsPerRequest = 0;
 
@@ -130,11 +137,12 @@ final class ErrorLogger extends Logger
 		if ($hasShowEnvironment) {
 			$blueScreen->showEnvironment = false;
 		}
-		$restoreTraces = null;
+		$restoreTraces = $restoreQueryParams = null;
 		try {
 			if ($message instanceof \Throwable) {
 				// kept for the whole logging: parent::log() renders the HTML report and the e-mail from the same traces
 				$restoreTraces = $this->scrubTraces($message);
+				$restoreQueryParams = $this->scrubQueryParams($message);
 				if ($this->directory && is_dir($this->directory)) {
 					$this->writeMarkdown($message, $this->getExceptionFile($message, $level), false);
 				}
@@ -149,6 +157,9 @@ final class ErrorLogger extends Logger
 			}
 			if ($restoreTraces) {
 				$restoreTraces();
+			}
+			if ($restoreQueryParams) {
+				$restoreQueryParams();
 			}
 			$_SERVER = array_replace($_SERVER, $server);
 		}
@@ -300,13 +311,58 @@ final class ErrorLogger extends Logger
 			$params = [];
 		}
 
+		$database = isset($frame['class']) && $this->isDatabaseClass($frame['class']);
 		foreach ($frame['args'] as $k => $v) {
 			// without a name (variadic, closure) nothing tells whether the value is a secret
 			if (!isset($params[$k]) || $params[$k]->isVariadic() || $isSensitive($params[$k]->getName(), $v)) {
 				$frame['args'][$k] = '*****';
+			// values of a query are personal data under positional keys (PDOStatement::bindValue(), ResultSet $params,
+			// Selection::insert($data) ...); the SQL itself stays, the SQL panel of the report reads it from PDO::prepare()
+			} elseif ($database && !(is_string($v) && preg_match('~^(sql|query|queryString|statement)$~i', $params[$k]->getName()))) {
+				$frame['args'][$k] = '*****';
 			}
 		}
 		return $frame;
+	}
+
+	private function isDatabaseClass(string $class): bool
+	{
+		return is_a($class, \PDO::class, true)
+			|| is_a($class, \PDOStatement::class, true)
+			|| preg_match(self::DATABASE_CLASSES, $class);
+	}
+
+	/**
+	 * Nette\Database\DriverException carries the values of the failed query in `params` (positional, so the name-keyed
+	 * scrubber never matches them); the SQL panel of the report substitutes them into the SQL and the exception section
+	 * dumps them. Replaced for the time of logging, the returned callback puts them back.
+	 */
+	private function scrubQueryParams(\Throwable $exception): \Closure
+	{
+		$originals = [];
+		foreach (Helpers::getExceptionChain($exception) as $ex) {
+			if (!$ex instanceof \PDOException || !property_exists($ex, 'params')) {
+				continue;
+			}
+			try {
+				$property = new \ReflectionProperty($ex, 'params');
+				if (PHP_VERSION_ID < 80100) {
+					$property->setAccessible(true);
+				}
+				if (!$property->isInitialized($ex) || !is_array($params = $property->getValue($ex)) || !$params) {
+					continue;
+				}
+				$property->setValue($ex, array_fill_keys(array_keys($params), '*****'));
+				$originals[] = [$property, $ex, $params];
+			} catch (\Throwable $e) {
+				// a readonly or otherwise unwritable property is left as it is
+			}
+		}
+		return function () use ($originals): void {
+			foreach ($originals as [$property, $ex, $params]) {
+				$property->setValue($ex, $params);
+			}
+		};
 	}
 
 	private function scrubUrl(string $url): string
@@ -334,8 +390,9 @@ final class ErrorLogger extends Logger
 	private function rotate(): void
 	{
 		foreach (glob($this->directory . '/*.log') ?: [] as $file) {
-			// own bookkeeping, small and cleared by itself
-			if (in_array(basename($file), ['error-snooze.log', 'max-emails-per-day.log'], true)) {
+			// error-snooze.log of older versions kept every e-mailed message and was never reset under constant writes
+			if (in_array(basename($file), self::LEGACY_FILES, true)) {
+				@unlink($file);
 				continue;
 			}
 			// rename keeps nothing open: PHP and Tracy open the log on every write; a second worker
@@ -375,52 +432,21 @@ final class ErrorLogger extends Logger
 			return;
 		}
 
+		$decision = $this->reserveEmail(md5($this->sanitizeString($message)), $this->getOrigin($message));
+
+		if ($decision === 'limit') {
+			$message = 'ErrorLogger: the limit of ' . $this->maxEmailsPerDay . ' e-mails per day was reached, further errors of '
+				. date('Y-m-d') . ' are only written to the log.';
+			call_user_func($this->mailer, $message, implode(', ', (array)$this->email), null, null);
+			$this->sentEmailsPerRequest++;
+			return;
+		} elseif ($decision !== 'send') {
+			return;
+		}
+
 		$exceptionFile = $message instanceof \Throwable
 			? $this->getExceptionFile($message)
 			: null;
-		$line = self::formatLogLine($message, $exceptionFile);
-
-		$messageHash = md5($this->sanitizeString($message));
-
-		// ERROR SNOOZE
-
-		$errorSnoozeLog = $this->directory . '/error-snooze.log';
-
-		$snooze = is_numeric($this->emailSnooze)
-			? $this->emailSnooze
-			: strtotime($this->emailSnooze) - time();
-
-		// Delete email-sent file from yesterday
-		if (($filemtime = @filemtime($errorSnoozeLog)) && ($filemtime + $snooze < time())) {
-			@unlink($errorSnoozeLog);
-		}
-
-		if (
-			($logContent = @file_get_contents($errorSnoozeLog))
-			&&
-			(strstr($logContent, $messageHash) !== false)
-		) {
-			// Duplicate error
-			return;
-		}
-
-		self::writeToLogFile($errorSnoozeLog, $line . ' ' . $messageHash);
-
-		// MAX EMAILS PER DAY
-
-		$maxEmailsPerDayLog = $this->directory . '/max-emails-per-day.log';
-
-		// delete file from yesterday
-		if (($filemtime = @filemtime($maxEmailsPerDayLog)) && date('Y-m-d', $filemtime) < (new DateTime('midnight'))->format('Y-m-d')) {
-			@unlink($maxEmailsPerDayLog);
-		} elseif (($lines = @file($maxEmailsPerDayLog)) && count($lines) >= $this->maxEmailsPerDay) {
-			// Limit per day exceeded
-			return;
-		}
-
-		self::writeToLogFile($maxEmailsPerDayLog, $line . ' ' . $messageHash);
-
-		// SEND EMAIL
 
 		// a report left by an older version or by Tracy itself is scrubbed before it leaves the server
 		$exceptionMdFile = $exceptionFile ? $this->writeMarkdown($message, $exceptionFile, true) : null;
@@ -428,6 +454,99 @@ final class ErrorLogger extends Logger
 		call_user_func($this->mailer, $message, implode(', ', (array)$this->email), $exceptionFile, $exceptionMdFile);
 
 		$this->sentEmailsPerRequest++;
+	}
+
+	/**
+	 * Decides about the e-mail under a lock of the state file and counts it: 'send', 'limit' (the first error over
+	 * the daily limit, reported by one e-mail a day) or null (snoozed duplicate, over a limit). Only e-mailed messages
+	 * are written, as hashes, so the file holds at most maxEmailsPerDay entries per day of the snooze period - the
+	 * error-snooze.log of older versions kept every message (with the URL) before checking the limit, was never reset
+	 * under constant writes and was read whole on every error: anonymous requests logging an ERROR with varying text
+	 * used up the limit, so the real errors of the day were not e-mailed, and grew the file up to memory_limit.
+	 */
+	private function reserveEmail(string $messageHash, string $origin): ?string
+	{
+		$file = $this->directory . '/' . self::EMAIL_STATE_FILE;
+		if (!$handle = @fopen($file, 'c+')) {
+			throw new RuntimeException("Unable to write to log file '" . $file . "'. Is directory writable?");
+		}
+		try {
+			flock($handle, LOCK_EX);
+			$state = json_decode((string) stream_get_contents($handle), true);
+			$state = is_array($state) ? $state : [];
+			$now = time();
+			$snooze = is_numeric($this->emailSnooze)
+				? (int) $this->emailSnooze
+				: strtotime($this->emailSnooze, $now) - $now;
+			$snoozed = array_filter((array) ($state['snoozed'] ?? []), function ($time) use ($snooze, $now): bool {
+				return is_int($time) && $time + $snooze >= $now;
+			});
+			$today = date('Y-m-d', $now);
+			$state = ($state['day'] ?? null) === $today
+				? [
+					'day' => $today,
+					'sent' => (int) ($state['sent'] ?? 0),
+					'limitReported' => (bool) ($state['limitReported'] ?? false),
+					'origins' => (array) ($state['origins'] ?? []),
+				]
+				: ['day' => $today, 'sent' => 0, 'limitReported' => false, 'origins' => []];
+			$state['snoozed'] = $snoozed;
+
+			if (isset($snoozed[$messageHash])) {
+				return null;
+			} elseif ($state['sent'] >= $this->maxEmailsPerDay) {
+				if ($state['limitReported']) {
+					return null;
+				}
+				$state['limitReported'] = true;
+				$decision = 'limit';
+			} elseif (($state['origins'][$origin] ?? 0) >= $this->maxEmailsPerOriginPerDay) {
+				return null;
+			} else {
+				$state['sent']++;
+				$state['origins'][$origin] = ($state['origins'][$origin] ?? 0) + 1;
+				$state['snoozed'][$messageHash] = $now;
+				$decision = 'send';
+			}
+
+			ftruncate($handle, 0);
+			rewind($handle);
+			if (fwrite($handle, (string) json_encode($state)) === false) {
+				throw new RuntimeException("Unable to write to log file '" . $file . "'. Is directory writable?");
+			}
+			fflush($handle);
+			return $decision;
+		} finally {
+			flock($handle, LOCK_UN);
+			fclose($handle);
+		}
+	}
+
+	/**
+	 * The place the error comes from: the stack trace of the exception, or of the call of the logger for a message.
+	 * The text of a message can come from the request, the stack of one place in the code does not.
+	 */
+	private function getOrigin($message): string
+	{
+		if ($message instanceof \Throwable) {
+			$type = get_class($message);
+			$frames = array_merge([['file' => $message->getFile(), 'line' => $message->getLine()]], $message->getTrace());
+		} else {
+			$type = 'message';
+			$frames = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS);
+			$tracy = dirname((string) (new \ReflectionClass(Debugger::class))->getFileName(), 3) . DIRECTORY_SEPARATOR;
+			while ($frames && (!isset($frames[0]['file']) || $frames[0]['file'] === __FILE__ || strpos($frames[0]['file'], $tracy) === 0)) {
+				array_shift($frames);
+			}
+		}
+
+		$places = [$type];
+		foreach ($frames as $frame) {
+			if (isset($frame['file'])) {
+				$places[] = $frame['file'] . ':' . ($frame['line'] ?? 0);
+			}
+		}
+		return md5(implode("\n", $places));
 	}
 
 	/**
@@ -508,12 +627,5 @@ final class ErrorLogger extends Logger
 	private function sanitizeString($string): string
 	{
 		return preg_replace($this->errorMessageSanitizeRegex, '', $string);
-	}
-
-	private static function writeToLogFile($filename, $data)
-	{
-		if (!@file_put_contents($filename, $data . PHP_EOL, FILE_APPEND | LOCK_EX)) {
-			throw new RuntimeException("Unable to write to log file '" . $filename . "'. Is directory writable?");
-		}
 	}
 }
