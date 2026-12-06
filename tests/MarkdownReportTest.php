@@ -48,7 +48,8 @@ final class MarkdownReportTest extends TestCase
 			'X-Api-Key: ' . $secret('api-key'),
 			'X-Visible: visible-header',
 		])]]);
-		file_get_contents("http://127.0.0.1:$port/sign-in?token=" . $secret('query') . '&page=visible-page', false, $context);
+		file_get_contents("http://127.0.0.1:$port/sign-in?token=" . $secret('query') . '&page=visible-page'
+			. '&customer_email=' . $secret('email') . '&phoneNationalNumber=' . $secret('phone') . '&lat=' . $secret('lat'), false, $context);
 
 		$attached = (string) @file_get_contents($this->dir . '/attached.md');
 		$this->assertStringContainsString('## HTTP Request', $attached);
@@ -74,6 +75,12 @@ final class MarkdownReportTest extends TestCase
 		$this->assertStringNotContainsString($secret(''), $html);
 		foreach (glob($this->dir . '/*.log') ?: [] as $file) {
 			$this->assertStringNotContainsString($secret('query'), (string) file_get_contents($file), basename($file));
+		}
+		foreach (['email', 'phone', 'lat'] as $personal) {
+			foreach (glob($this->dir . '/exception--*') ?: [] as $file) {
+				$this->assertStringNotContainsString($secret($personal), (string) file_get_contents($file), basename($file));
+			}
+			$this->assertStringNotContainsString($secret($personal), $attached);
 		}
 		$this->assertSame('yes', @file_get_contents($this->dir . '/trace-restored'));
 	}

@@ -121,8 +121,8 @@ to the e-mail. Tracy prints the request headers in it raw and dumps call argumen
 scrubber of the BlueScreen (keyed by name) does not apply there. ErrorLogger therefore writes the `.md` itself before Tracy does
 (and rewrites an older one before attaching it); with a Tracy without it nothing changes:
 
-- request headers, query parameters, call arguments and dumped keys whose name matches `$sensitiveKeys`, the BlueScreen
-  `scrubber` or `keysToHide` are replaced by `*****`,
+- request headers, query parameters, call arguments and dumped keys whose name is a secret or personal data (see below),
+  matches `$sensitiveKeys`, the BlueScreen `scrubber` or `keysToHide` are replaced by `*****`,
 - call arguments without a name (variadic, closures) are always replaced, frames, files and lines stay.
 
 The same check applies to the HTML report (`exception--*.html`, attached to the e-mail) while the exception is logged:
@@ -144,8 +144,23 @@ While an exception is logged, ErrorLogger therefore replaces by `*****`:
 The original values are put back after logging. A value the database puts into its error message
 (`Duplicate entry 'jane@example.com' for key 'email'`) stays, like any exception message.
 
+Secrets and personal data are recognized by name (`ADT\SensitiveName`) with the same rules as the anonymized database
+export (`db-export.py` of server-management-scripts) - change both together:
+
+- the name is compared without separators and case (`first_name`, `firstName`, `FIRSTNAME`) and hides its value when it
+  contains a secret (`password`, `secret`, `salt`, `hash`, `token`, `apikey`, `privatekey`, `totp`, `cvv` ...) or personal
+  data (`firstname`, `lastname`, `surname`, `fullname`, `email`, `phone`, `mobile`, `address`, `street`, `zipcode`, `birth`,
+  `passport`, `iban`, `cardnumber`, `useragent`, `latitude` ...),
+- short words only as a whole word of the name: `key`, `pwd`, `pin`, `otp`, `iv`, `nonce`, `seed`, `city`, `zip`, `ssn`,
+  `bic`, `ip`, `tel`, `lat`, `lng`, `lon`, `gps` (`ip` yes, `zipper` no),
+- a boolean stays (`email_verified`), a number or a date stays under a name of an event (`password_changed_at`,
+  `token_count`, `is_phone_confirmed`), a text never; a birth date is hidden always.
+
+A plain `name` or `note` is not hidden (a product, a note of an order) - a project whose form uses them for a person
+adds them to `$sensitiveKeys`:
+
 ````php
-$logger->sensitiveKeys = '~pass|secret|token|iban~i';
+$logger->sensitiveKeys = '~pass|secret|token|^(name|note)$~i';
 ````
 
 Tests: `composer install && vendor/bin/phpunit` (runs a request through the PHP built-in web server).
